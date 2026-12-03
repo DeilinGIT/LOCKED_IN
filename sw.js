@@ -1,8 +1,9 @@
-const CACHE_NAME = 'locked-in-cache-v2';
+const CACHE_NAME = 'locked-in-cache-v3';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
+  './auth.bundle.js',
   './app.js',
   './manifest.json',
   './icons/icon.svg',
@@ -35,10 +36,17 @@ self.addEventListener('fetch', (event) => {
   const requestUrl = new URL(event.request.url);
   if (requestUrl.origin !== self.location.origin) return;
 
+  // Never cache Netlify Identity or cloud sync API endpoints
+  if (
+    requestUrl.pathname.startsWith('/api/') ||
+    requestUrl.pathname.startsWith('/.netlify/')
+  ) {
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
-        // Stale-while-revalidate in background when online
         fetch(event.request)
           .then((networkResponse) => {
             if (networkResponse && networkResponse.status === 200) {

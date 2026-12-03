@@ -17,6 +17,85 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <!-- ==================== AUTH GATE SCREEN (NETLIFY IDENTITY) ==================== -->
+  <div class="auth-screen hidden" id="auth-screen" role="dialog" aria-modal="true" aria-labelledby="auth-heading">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-icon auth-brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="3"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            <path d="m9.5 16 1.7 1.7 3.3-3.4"></path>
+          </svg>
+        </div>
+        <h1 class="auth-title" id="auth-heading">LOCKED IN</h1>
+        <p class="auth-subtitle">Inicia sesión para sincronizar tu rutina, rachas y calendario en todos tus dispositivos.</p>
+      </div>
+
+      <!-- Notice shown only if Netlify Identity is not yet enabled or running locally -->
+      <div class="auth-notice hidden" id="auth-setup-notice">
+        <strong>Identity no detectado en este entorno</strong>
+        <p id="auth-setup-text">
+          Activa <b>Netlify Identity</b> en tu panel de Netlify para habilitar cuentas y sincronización en la nube.
+        </p>
+      </div>
+
+      <!-- Mode Switch Tabs (Login / Signup) -->
+      <div class="segmented-toggle" id="auth-mode-tabs" role="tablist">
+        <button type="button" class="segmented-btn active" data-auth-mode="login" role="tab" aria-selected="true">
+          <span>Iniciar Sesión</span>
+        </button>
+        <button type="button" class="segmented-btn" data-auth-mode="signup" role="tab" aria-selected="false" id="auth-tab-signup">
+          <span>Crear Cuenta</span>
+        </button>
+      </div>
+
+      <!-- Main Auth Form (Login / Signup / Recovery Request / Password Reset / Invite) -->
+      <form id="auth-form" class="editor-form">
+        <div class="form-group hidden" id="auth-name-group">
+          <label for="auth-name">Tu nombre</label>
+          <input type="text" id="auth-name" maxlength="60" autocomplete="name" placeholder="Ej. Deilin" />
+        </div>
+
+        <div class="form-group" id="auth-email-group">
+          <label for="auth-email">Correo electrónico</label>
+          <input type="email" id="auth-email" autocomplete="email" placeholder="tu@correo.com" />
+        </div>
+
+        <div class="form-group" id="auth-password-group">
+          <label for="auth-password" id="auth-password-label">Contraseña</label>
+          <input type="password" id="auth-password" minlength="6" autocomplete="current-password" placeholder="Mínimo 6 caracteres" />
+        </div>
+
+        <p class="form-error hidden" id="auth-error"></p>
+        <p class="form-success hidden" id="auth-success"></p>
+
+        <button type="submit" class="btn btn-primary btn-lg full-width" id="auth-submit-btn">
+          Iniciar Sesión
+        </button>
+      </form>
+
+      <!-- Recovery / Back links -->
+      <div class="auth-links">
+        <button type="button" class="btn-link-xs" id="btn-auth-forgot">¿Olvidaste tu contraseña?</button>
+        <button type="button" class="btn-link-xs hidden" id="btn-auth-back-login">← Volver a iniciar sesión</button>
+      </div>
+
+      <!-- Dynamic OAuth Providers (rendered strictly from Netlify Identity getSettings()) -->
+      <div class="auth-oauth-wrap hidden" id="auth-oauth-wrap">
+        <div class="auth-divider"><span>o continúa con</span></div>
+        <div class="auth-oauth-buttons" id="auth-oauth-buttons"></div>
+      </div>
+
+      <!-- Local-only fallback (when Identity isn't enabled yet or testing locally) -->
+      <div class="auth-local-fallback hidden" id="auth-local-fallback">
+        <button type="button" class="btn btn-ghost btn-sm full-width" id="btn-continue-local">
+          Continuar en modo local (sin nube)
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Top Header -->
     <header class="app-header">
@@ -250,9 +329,35 @@
         <div class="section-head top-head">
           <div>
             <h1 class="page-title">Sistema &amp; Disciplina</h1>
-            <p class="page-subtitle">Métricas de rendimiento, rotación de domingos y respaldo local.</p>
+            <p class="page-subtitle">Cuenta en la nube, métricas, rotación de domingos y respaldo.</p>
           </div>
         </div>
+
+        <!-- Account & Cloud Sync Card -->
+        <article class="card account-card" id="account-card">
+          <div class="account-row">
+            <div class="account-avatar" id="account-avatar">L</div>
+            <div class="account-meta">
+              <strong id="account-name">Modo Local</strong>
+              <span class="muted-text" id="account-email">Sin cuenta vinculada</span>
+            </div>
+            <span class="badge badge-muted" id="account-sync-badge">LOCAL</span>
+          </div>
+          <p class="muted-text" id="account-sync-detail" style="margin-top:10px;font-size:0.78rem;">
+            Inicia sesión para sincronizar tus datos entre celular y PC.
+          </p>
+          <div class="account-actions">
+            <button type="button" class="btn btn-primary btn-sm hidden" id="btn-account-login">
+              Iniciar Sesión / Nube
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-account-sync">
+              ↻ Sincronizar ahora
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-account-logout">
+              Cerrar sesión
+            </button>
+          </div>
+        </article>
 
         <!-- Stats Grid -->
         <div class="stats-grid">
@@ -524,6 +629,7 @@
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
+  <script defer src="./auth.bundle.js"></script>
   <script defer src="./app.js"></script>
 </body>
 </html>

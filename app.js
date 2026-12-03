@@ -368,7 +368,8 @@
         },
         logs: {},
         events: [],
-        bestStreak: 0
+        bestStreak: 0,
+        updatedAt: 0
       };
     },
 
@@ -377,7 +378,7 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) {
           const init = this.createInitialState();
-          this.save(init);
+          this.save(init, { skipCloudSync: true });
           return init;
         }
         const parsed = JSON.parse(raw);
@@ -394,7 +395,8 @@
             ...(parsed.braids || {})
           },
           logs: parsed.logs || {},
-          events: Array.isArray(parsed.events) ? parsed.events : []
+          events: Array.isArray(parsed.events) ? parsed.events : [],
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0
         };
         this.autoAdvanceBraidsIfNewSunday(merged);
         return merged;
@@ -404,9 +406,15 @@
       }
     },
 
-    save(state) {
+    save(state, options = {}) {
       try {
+        if (!options.skipTimestamp) {
+          state.updatedAt = Date.now();
+        }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        if (!options.skipCloudSync && typeof App !== 'undefined' && App.scheduleCloudPush) {
+          App.scheduleCloudPush();
+        }
       } catch (err) {
         console.error('Error guardando estado en localStorage:', err);
       }
@@ -802,14 +810,23 @@
     lastRenderedDateKey: getTodayKey(),
     deferredInstallPrompt: null,
     confirmCallback: null,
+    currentUser: null,
+    authMode: 'login', // 'login' | 'signup' | 'forgot' | 'recovery' | 'invite'
+    pendingInviteToken: null,
+    identityAvailable: true,
+    syncState: 'local', // 'local' | 'syncing' | 'synced' | 'offline' | 'error'
+    lastSyncAt: null,
+    cloudPushTimer: null,
+    pendingCloudPush: false,
 
     init() {
       this.state = StorageManager.load();
       ScheduleEngine.syncTodaySnapshot(this.state);
-      StorageManager.save(this.state);
+      StorageManager.save(this.state, { skipCloudSync: true, skipTimestamp: true });
 
       PomodoroController.init();
       this.bindEvents();
+      this.bindAuthEvents();
       this.registerServiceWorker();
       this.setupPWAInstall();
       this.updateConnectionStatus();
@@ -817,6 +834,450 @@
       this.renderAll();
       this.updateLiveClockAndHero();
       setInterval(() => this.onSecondTick(), 1000);
+
+      this.initAuthAndSync();
+    },
+
+    /* ---------------- Netlify Identity Auth & Cloud Sync ---------------- */
+    async initAuthAndSync() {
+      const auth = window.LockedInAuth;
+      if (!auth) {
+        this.identityAvailable = false;
+        this.syncState = 'local';
+        this.renderAccountUI();
+        return;
+      }
+
+      auth.onAuthChange((event, user) => {
+        if (event === auth.AUTH_EVENTS.LOGOUT) {
+          this.currentUser = null;
+          this.syncState = 'local';
+          this.renderAccountUI();
+          this.showAuthScreen('login');
+        } else if (event === auth.AUTH_EVENTS.RECOVERY && user) {
+          this.currentUser = user;
+          this.showAuthScreen('recovery');
+        } else if (user) {
+          this.currentUser = user;
+          this.hideAuthScreen();
+          this.renderAccountUI();
+        }
+      });
+
+      const result = await auth.init();
+      this.identityAvailable = result.identityAvailable;
+
+      // Render dynamic OAuth providers & signup preference from Identity settings
+      this.applyIdentitySettings(result.settings);
+
+      if (result.callbackResult?.type === 'invite' && result.callbackResult.token) {
+        this.pendingInviteToken = result.callbackResult.token;
+        this.showAuthScreen('invite');
+        return;
+      }
+
+      if (result.callbackResult?.type === 'recovery') {
+        this.currentUser = result.user;
+        this.showAuthScreen('recovery');
+        return;
+      }
+
+      if (result.user) {
+        this.currentUser = result.user;
+        this.hideAuthScreen();
+        this.renderAccountUI();
+        if (result.callbackResult?.type === 'confirmation') {
+          this.showToast('✓ Cuenta confirmada e iniciada.');
+        } else if (result.callbackResult?.type === 'oauth') {
+          this.showToast('✓ Sesión iniciada.');
+        }
+        await this.syncWithCloud();
+      } else {
+        this.currentUser = null;
+        this.syncState = 'local';
+        this.renderAccountUI();
+        this.showAuthScreen('login', result.error);
+      }
+    },
+
+    applyIdentitySettings(settings) {
+      const setupNotice = document.getElementById('auth-setup-notice');
+      const localFallback = document.getElementById('auth-local-fallback');
+      const signupTab = document.getElementById('auth-tab-signup');
+      const oauthWrap = document.getElementById('auth-oauth-wrap');
+      const oauthBtns = document.getElementById('auth-oauth-buttons');
+
+      if (!this.identityAvailable) {
+        setupNotice.classList.remove('hidden');
+        localFallback.classList.remove('hidden');
+        const isLocalhost = ['localhost', '127.0.0.1'].includes(location.hostname);
+        document.getElementById('auth-setup-text').innerHTML = isLocalhost
+          ? 'Netlify Identity funciona en el sitio desplegado en Netlify (no en <code>localhost</code>). Puedes entrar en modo local para pruebas.'
+          : 'Activa <b>Netlify Identity</b> en tu panel de Netlify (<code>app.netlify.com → Identity → Enable Identity</code>) y recarga la app.';
+      } else {
+        setupNotice.classList.add('hidden');
+        localFallback.classList.add('hidden');
+      }
+
+      if (settings?.disableSignup) {
+        signupTab.classList.add('hidden');
+      } else {
+        signupTab.classList.remove('hidden');
+      }
+
+      const providerLabels = {
+        google: 'Google',
+        github: 'GitHub',
+        gitlab: 'GitLab',
+        bitbucket: 'Bitbucket',
+        facebook: 'Facebook'
+      };
+
+      const enabledProviders = Object.entries(settings?.providers || {})
+        .filter(([key, enabled]) => enabled && key !== 'email' && providerLabels[key])
+        .map(([key]) => key);
+
+      if (enabledProviders.length > 0) {
+        oauthWrap.classList.remove('hidden');
+        oauthBtns.innerHTML = enabledProviders
+          .map(
+            (p) =>
+              `<button type="button" class="btn btn-secondary full-width" data-oauth-provider="${p}">Continuar con ${providerLabels[p]}</button>`
+          )
+          .join('');
+        oauthBtns.querySelectorAll('[data-oauth-provider]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            window.LockedInAuth?.oauthLogin(btn.dataset.oauthProvider);
+          });
+        });
+      } else {
+        oauthWrap.classList.add('hidden');
+        oauthBtns.innerHTML = '';
+      }
+    },
+
+    bindAuthEvents() {
+      document.querySelectorAll('[data-auth-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => this.setAuthMode(btn.dataset.authMode));
+      });
+
+      document.getElementById('btn-auth-forgot').addEventListener('click', () => this.setAuthMode('forgot'));
+      document.getElementById('btn-auth-back-login').addEventListener('click', () => this.setAuthMode('login'));
+      document.getElementById('auth-form').addEventListener('submit', (e) => this.handleAuthSubmit(e));
+
+      document.getElementById('btn-continue-local').addEventListener('click', () => {
+        this.hideAuthScreen();
+        this.syncState = 'local';
+        this.renderAccountUI();
+        this.showToast('Usando modo local (sin sincronización en la nube).', 'amber');
+      });
+
+      document.getElementById('btn-account-login').addEventListener('click', () => {
+        this.showAuthScreen('login');
+      });
+
+      document.getElementById('btn-account-sync').addEventListener('click', () => {
+        this.syncWithCloud(true);
+      });
+
+      document.getElementById('btn-account-logout').addEventListener('click', () => {
+        this.openConfirm(
+          'Cerrar sesión',
+          'Tus datos están sincronizados en tu cuenta. ¿Cerrar sesión en este dispositivo?',
+          async () => {
+            await window.LockedInAuth?.logout();
+            this.currentUser = null;
+            this.syncState = 'local';
+            this.renderAccountUI();
+            this.showAuthScreen('login');
+            this.showToast('Sesión cerrada.');
+          }
+        );
+      });
+    },
+
+    showAuthScreen(mode = 'login', initialError = null) {
+      this.setAuthMode(mode);
+      const errEl = document.getElementById('auth-error');
+      if (initialError) {
+        errEl.textContent = initialError;
+        errEl.classList.remove('hidden');
+      }
+      document.getElementById('auth-screen').classList.remove('hidden');
+    },
+
+    hideAuthScreen() {
+      document.getElementById('auth-screen').classList.add('hidden');
+    },
+
+    setAuthMode(mode) {
+      this.authMode = mode;
+      const tabs = document.getElementById('auth-mode-tabs');
+      const nameGroup = document.getElementById('auth-name-group');
+      const emailGroup = document.getElementById('auth-email-group');
+      const passGroup = document.getElementById('auth-password-group');
+      const passLabel = document.getElementById('auth-password-label');
+      const passInput = document.getElementById('auth-password');
+      const emailInput = document.getElementById('auth-email');
+      const submitBtn = document.getElementById('auth-submit-btn');
+      const forgotBtn = document.getElementById('btn-auth-forgot');
+      const backBtn = document.getElementById('btn-auth-back-login');
+      const errEl = document.getElementById('auth-error');
+      const okEl = document.getElementById('auth-success');
+
+      errEl.classList.add('hidden');
+      okEl.classList.add('hidden');
+
+      document.querySelectorAll('[data-auth-mode]').forEach((b) => {
+        const active = b.dataset.authMode === mode;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+
+      const isLoginOrSignup = mode === 'login' || mode === 'signup';
+      tabs.classList.toggle('hidden', !isLoginOrSignup);
+      nameGroup.classList.toggle('hidden', mode !== 'signup');
+      emailGroup.classList.toggle('hidden', mode === 'recovery' || mode === 'invite');
+      passGroup.classList.toggle('hidden', mode === 'forgot');
+      forgotBtn.classList.toggle('hidden', mode !== 'login');
+      backBtn.classList.toggle('hidden', mode !== 'forgot');
+
+      emailInput.required = mode === 'login' || mode === 'signup' || mode === 'forgot';
+      passInput.required = mode !== 'forgot';
+
+      if (mode === 'login') {
+        passLabel.textContent = 'Contraseña';
+        passInput.autocomplete = 'current-password';
+        submitBtn.textContent = 'Iniciar Sesión';
+      } else if (mode === 'signup') {
+        passLabel.textContent = 'Contraseña';
+        passInput.autocomplete = 'new-password';
+        submitBtn.textContent = 'Crear Cuenta';
+      } else if (mode === 'forgot') {
+        submitBtn.textContent = 'Enviar enlace de recuperación';
+      } else if (mode === 'recovery') {
+        passLabel.textContent = 'Nueva contraseña';
+        passInput.autocomplete = 'new-password';
+        submitBtn.textContent = 'Guardar nueva contraseña';
+      } else if (mode === 'invite') {
+        passLabel.textContent = 'Elige tu contraseña';
+        passInput.autocomplete = 'new-password';
+        submitBtn.textContent = 'Activar mi cuenta';
+      }
+    },
+
+    async handleAuthSubmit(e) {
+      e.preventDefault();
+      const auth = window.LockedInAuth;
+      const errEl = document.getElementById('auth-error');
+      const okEl = document.getElementById('auth-success');
+      const submitBtn = document.getElementById('auth-submit-btn');
+
+      errEl.classList.add('hidden');
+      okEl.classList.add('hidden');
+
+      const email = document.getElementById('auth-email').value.trim();
+      const password = document.getElementById('auth-password').value;
+      const fullName = document.getElementById('auth-name').value.trim();
+
+      const originalText = submitBtn.textContent;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Procesando...';
+
+      try {
+        if (this.authMode === 'login') {
+          const user = await auth.login(email, password);
+          this.currentUser = user;
+          this.hideAuthScreen();
+          this.renderAccountUI();
+          this.showToast(`Bienvenido, ${user.name || user.email}`);
+          await this.syncWithCloud();
+        } else if (this.authMode === 'signup') {
+          const res = await auth.signup(email, password, fullName);
+          if (res.needsConfirmation) {
+            okEl.textContent = 'Cuenta creada. Revisa tu correo para confirmar tu dirección y luego inicia sesión.';
+            okEl.classList.remove('hidden');
+          } else {
+            this.currentUser = res.user;
+            this.hideAuthScreen();
+            this.renderAccountUI();
+            this.showToast('✓ Cuenta creada y conectada a la nube.');
+            await this.syncWithCloud();
+          }
+        } else if (this.authMode === 'forgot') {
+          await auth.requestPasswordRecovery(email);
+          okEl.textContent = 'Te enviamos un correo con el enlace para restablecer tu contraseña.';
+          okEl.classList.remove('hidden');
+        } else if (this.authMode === 'recovery') {
+          const user = await auth.completePasswordReset(password);
+          this.currentUser = user;
+          this.hideAuthScreen();
+          this.renderAccountUI();
+          this.showToast('✓ Contraseña actualizada.');
+          await this.syncWithCloud();
+        } else if (this.authMode === 'invite') {
+          const user = await auth.completeInvite(this.pendingInviteToken, password);
+          this.pendingInviteToken = null;
+          this.currentUser = user;
+          this.hideAuthScreen();
+          this.renderAccountUI();
+          this.showToast('✓ Invitación aceptada. Cuenta activada.');
+          await this.syncWithCloud();
+        }
+      } catch (err) {
+        errEl.textContent = auth ? auth.friendlyErrorMessage(err) : 'Error de autenticación.';
+        errEl.classList.remove('hidden');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalText;
+      }
+    },
+
+    async syncWithCloud(manual = false) {
+      if (!this.currentUser || !window.LockedInAuth) return;
+      if (!navigator.onLine) {
+        this.syncState = 'offline';
+        this.renderAccountUI();
+        this.updateConnectionStatus();
+        if (manual) this.showToast('Sin conexión. Se sincronizará al volver online.', 'amber');
+        return;
+      }
+
+      this.syncState = 'syncing';
+      this.renderAccountUI();
+      this.updateConnectionStatus();
+
+      try {
+        const res = await window.LockedInAuth.pullCloudState();
+        const remote = res?.state;
+        const localUpdated = this.state.updatedAt || 0;
+        const remoteUpdated = remote?.updatedAt || 0;
+
+        if (remote && remoteUpdated > localUpdated) {
+          const defaults = StorageManager.createInitialState();
+          this.state = {
+            ...defaults,
+            ...remote,
+            schedules: { ...defaults.schedules, ...(remote.schedules || {}) },
+            braids: { ...defaults.braids, ...(remote.braids || {}) },
+            logs: remote.logs || {},
+            events: Array.isArray(remote.events) ? remote.events : [],
+            updatedAt: remoteUpdated
+          };
+          ScheduleEngine.syncTodaySnapshot(this.state);
+          StorageManager.save(this.state, { skipCloudSync: true, skipTimestamp: true });
+          this.renderAll();
+          this.updateLiveClockAndHero();
+        } else if (!remote || localUpdated > remoteUpdated || this.pendingCloudPush) {
+          const pushRes = await window.LockedInAuth.pushCloudState(this.state);
+          if (pushRes?.updatedAt) {
+            this.state.updatedAt = pushRes.updatedAt;
+            StorageManager.save(this.state, { skipCloudSync: true, skipTimestamp: true });
+          }
+        }
+
+        this.pendingCloudPush = false;
+        this.syncState = 'synced';
+        this.lastSyncAt = new Date();
+        this.renderAccountUI();
+        this.updateConnectionStatus();
+        if (manual) this.showToast('☁ Datos sincronizados con la nube.');
+      } catch (err) {
+        if (err?.status === 401) {
+          this.syncState = 'error';
+          this.renderAccountUI();
+          this.updateConnectionStatus();
+          if (manual) this.showToast('Tu sesión expiró. Inicia sesión nuevamente.', 'amber');
+          return;
+        }
+        this.syncState = 'error';
+        this.renderAccountUI();
+        this.updateConnectionStatus();
+        if (manual) this.showToast('No se pudo sincronizar ahora. Guardado en local.', 'amber');
+      }
+    },
+
+    scheduleCloudPush() {
+      if (!this.currentUser || !window.LockedInAuth) return;
+      this.pendingCloudPush = true;
+      if (!navigator.onLine) {
+        this.syncState = 'offline';
+        this.renderAccountUI();
+        this.updateConnectionStatus();
+        return;
+      }
+
+      clearTimeout(this.cloudPushTimer);
+      this.cloudPushTimer = setTimeout(async () => {
+        if (!this.currentUser || !navigator.onLine) return;
+        this.syncState = 'syncing';
+        this.renderAccountUI();
+        this.updateConnectionStatus();
+        try {
+          await window.LockedInAuth.pushCloudState(this.state);
+          this.pendingCloudPush = false;
+          this.syncState = 'synced';
+          this.lastSyncAt = new Date();
+        } catch {
+          this.syncState = 'error';
+        }
+        this.renderAccountUI();
+        this.updateConnectionStatus();
+      }, 900);
+    },
+
+    renderAccountUI() {
+      const avatarEl = document.getElementById('account-avatar');
+      const nameEl = document.getElementById('account-name');
+      const emailEl = document.getElementById('account-email');
+      const badgeEl = document.getElementById('account-sync-badge');
+      const detailEl = document.getElementById('account-sync-detail');
+      const btnLogin = document.getElementById('btn-account-login');
+      const btnSync = document.getElementById('btn-account-sync');
+      const btnLogout = document.getElementById('btn-account-logout');
+      if (!avatarEl) return;
+
+      if (this.currentUser) {
+        const displayName = this.currentUser.name || this.currentUser.email || 'Usuario';
+        avatarEl.textContent = displayName.trim().charAt(0).toUpperCase() || 'L';
+        nameEl.textContent = this.currentUser.name || 'Cuenta LOCKED IN';
+        emailEl.textContent = this.currentUser.email || '';
+
+        btnLogin.classList.add('hidden');
+        btnSync.classList.remove('hidden');
+        btnLogout.classList.remove('hidden');
+
+        if (this.syncState === 'syncing') {
+          badgeEl.className = 'badge badge-amber';
+          badgeEl.textContent = '↻ GUARDANDO';
+          detailEl.textContent = 'Sincronizando cambios con Netlify Cloud...';
+        } else if (this.syncState === 'synced') {
+          badgeEl.className = 'badge badge-emerald';
+          badgeEl.textContent = '☁ SINCRONIZADO';
+          const timeStr = this.lastSyncAt
+            ? `${pad2(this.lastSyncAt.getHours())}:${pad2(this.lastSyncAt.getMinutes())}`
+            : 'ahora';
+          detailEl.textContent = `Respaldo en la nube activo · Última sincronización: ${timeStr}`;
+        } else if (this.syncState === 'offline') {
+          badgeEl.className = 'badge badge-amber';
+          badgeEl.textContent = 'OFFLINE';
+          detailEl.textContent = 'Sin conexión · Los cambios se subirán automáticamente al volver online.';
+        } else {
+          badgeEl.className = 'badge badge-amber';
+          badgeEl.textContent = 'PENDIENTE';
+          detailEl.textContent = 'Guardado localmente · Toca "Sincronizar ahora" para reintentar.';
+        }
+      } else {
+        avatarEl.textContent = 'L';
+        nameEl.textContent = 'Modo Local';
+        emailEl.textContent = 'Sin sesión en la nube';
+        badgeEl.className = 'badge badge-muted';
+        badgeEl.textContent = 'LOCAL';
+        detailEl.textContent = 'Inicia sesión para sincronizar tus rutinas, rachas y agenda entre celular y PC.';
+        btnLogin.classList.remove('hidden');
+        btnSync.classList.add('hidden');
+        btnLogout.classList.add('hidden');
+      }
     },
 
     /* ---------------- PWA & Connectivity ---------------- */
@@ -848,14 +1309,32 @@
       const pill = document.getElementById('connection-pill');
       const label = document.getElementById('connection-label');
       const online = navigator.onLine;
-      pill.classList.toggle('offline', !online);
-      label.textContent = online ? 'ONLINE' : 'OFFLINE';
+      if (!online) {
+        pill.classList.add('offline');
+        label.textContent = 'OFFLINE';
+        return;
+      }
+      pill.classList.remove('offline');
+      if (this.currentUser) {
+        if (this.syncState === 'syncing') label.textContent = 'SYNC...';
+        else if (this.syncState === 'synced') label.textContent = 'CLOUD ✓';
+        else label.textContent = 'ONLINE';
+      } else {
+        label.textContent = 'LOCAL';
+      }
     },
 
     /* ---------------- Global Event Bindings ---------------- */
     bindEvents() {
-      window.addEventListener('online', () => this.updateConnectionStatus());
-      window.addEventListener('offline', () => this.updateConnectionStatus());
+      window.addEventListener('online', () => {
+        this.updateConnectionStatus();
+        if (this.currentUser) this.syncWithCloud();
+      });
+      window.addEventListener('offline', () => {
+        if (this.currentUser) this.syncState = 'offline';
+        this.updateConnectionStatus();
+        this.renderAccountUI();
+      });
 
       // Bottom navigation
       document.querySelectorAll('.nav-item').forEach((btn) => {

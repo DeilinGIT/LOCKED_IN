@@ -1,5 +1,6 @@
 [build]
-  publish = "."
+  command = "npm run build"
+  publish = "dist"
 
 # Avoid stale Service Worker & Manifest caching on Netlify CDN
 [[headers]]
