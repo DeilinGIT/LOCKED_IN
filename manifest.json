@@ -1,0 +1,27 @@
+{
+  "name": "LOCKED IN — Rutina y Alto Rendimiento",
+  "short_name": "LOCKED IN",
+  "description": "PWA minimalist-dark para gestionar rutina diaria, trabajo, universidad, curso técnico y rachas de disciplina.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "lang": "es",
+  "categories": ["productivity", "lifestyle", "education"],
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
