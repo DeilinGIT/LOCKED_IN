@@ -174,7 +174,7 @@
           start: '13:00',
           end: '18:00',
           title: 'Clase Universidad',
-          desc: 'Se cruza con entrada laboral 15:00 · Llevar meal-prep/snacks.',
+          desc: 'Se cruza con entrada laboral 3:00 PM · Llevar meal-prep/snacks.',
           category: 'uni'
         }
       ],
@@ -322,6 +322,25 @@
   function timeToMinutes(hhmm) {
     const [h, m] = String(hhmm).split(':').map(Number);
     return (h || 0) * 60 + (m || 0);
+  }
+
+  function formatTime12(hhmm) {
+    if (!hhmm || !String(hhmm).includes(':')) return String(hhmm || '');
+    const [rawH, rawM] = String(hhmm).split(':').map(Number);
+    const period = rawH >= 12 ? 'PM' : 'AM';
+    const hour12 = rawH % 12 === 0 ? 12 : rawH % 12;
+    return `${hour12}:${pad2(rawM || 0)} ${period}`;
+  }
+
+  function formatRange12(start, end) {
+    return `${formatTime12(start)} – ${formatTime12(end)}`;
+  }
+
+  function formatClock12(date) {
+    const rawH = date.getHours();
+    const period = rawH >= 12 ? 'PM' : 'AM';
+    const hour12 = rawH % 12 === 0 ? 12 : rawH % 12;
+    return `${hour12}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())} ${period}`;
   }
 
   function formatCountdown(totalSeconds) {
@@ -1255,7 +1274,7 @@
           badgeEl.className = 'badge badge-emerald';
           badgeEl.textContent = '☁ SINCRONIZADO';
           const timeStr = this.lastSyncAt
-            ? `${pad2(this.lastSyncAt.getHours())}:${pad2(this.lastSyncAt.getMinutes())}`
+            ? formatTime12(`${pad2(this.lastSyncAt.getHours())}:${pad2(this.lastSyncAt.getMinutes())}`)
             : 'ahora';
           detailEl.textContent = `Respaldo en la nube activo · Última sincronización: ${timeStr}`;
         } else if (this.syncState === 'offline') {
@@ -1472,7 +1491,7 @@
       const clockEl = document.getElementById('live-clock');
       const dateEl = document.getElementById('header-date');
 
-      clockEl.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+      clockEl.textContent = formatClock12(now);
       dateEl.textContent = `${DAY_NAMES[now.getDay()].toUpperCase()}, ${pad2(now.getDate())} ${MONTH_SHORT[now.getMonth()]}`;
 
       const dayOfWeek = now.getDay();
@@ -1505,7 +1524,7 @@
 
         badge.className = hasSecondary ? 'badge badge-amber' : 'badge badge-live';
         statusText.textContent = hasSecondary ? 'EN CURSO · SOLAPAMIENTO' : 'BLOQUE ACTIVO';
-        timeRange.textContent = `${active.start} – ${active.end}`;
+        timeRange.textContent = formatRange12(active.start, active.end);
         titleEl.textContent = active.title;
         descEl.textContent = active.desc || 'Ejecución en curso. Mantén el foco.';
         progressWrap.classList.remove('hidden');
@@ -1515,7 +1534,9 @@
 
         if (hasSecondary) {
           overlapBox.classList.remove('hidden');
-          const secNames = live.secondaryActive.map((b) => `${b.title} (${b.start}–${b.end})`).join(' · ');
+          const secNames = live.secondaryActive
+            .map((b) => `${b.title} (${formatRange12(b.start, b.end)})`)
+            .join(' · ');
           overlapText.textContent = `Simultáneo con: ${secNames}`;
         } else {
           overlapBox.classList.add('hidden');
@@ -1524,7 +1545,7 @@
         heroCard.classList.add('state-idle');
         badge.className = 'badge badge-muted';
         statusText.textContent = 'VENTANA DE TRANSICIÓN';
-        timeRange.textContent = `SIGUE ${live.nextBlock.start}`;
+        timeRange.textContent = `SIGUE ${formatTime12(live.nextBlock.start)}`;
         titleEl.textContent = 'Espacio entre bloques';
         descEl.textContent = `Prepárate para: ${live.nextBlock.title}.`;
         overlapBox.classList.add('hidden');
@@ -1546,7 +1567,7 @@
 
       if (live.nextBlock) {
         nextCountdown.textContent = formatCountdown(live.nextCountdownSec);
-        nextName.textContent = `${live.nextBlock.start} · ${live.nextBlock.title}`;
+        nextName.textContent = `${formatTime12(live.nextBlock.start)} · ${live.nextBlock.title}`;
       } else {
         nextCountdown.textContent = '--:--:--';
         nextName.textContent = 'Sin más bloques hoy';
@@ -1690,7 +1711,7 @@
               }
               <div class="block-body">
                 <div class="block-top-row">
-                  <span class="block-time">${escapeHtml(block.start)} – ${escapeHtml(block.end)}</span>
+                  <span class="block-time">${escapeHtml(formatRange12(block.start, block.end))}</span>
                   <div class="block-badges">
                     <span class="tag-live ${isLive ? '' : 'hidden'}">EN VIVO</span>
                     ${isPriority ? '<span class="badge badge-emerald">PRIORIDAD</span>' : ''}
@@ -1730,16 +1751,16 @@
         const choice = log.wedPriority;
         const omittedLabel =
           choice === 'universidad'
-            ? 'Curso de Electricidad (18:00–20:00)'
+            ? 'Curso de Electricidad (6:00 PM – 8:00 PM)'
             : choice === 'electricidad'
-              ? 'Clase Universidad (19:00–21:00)'
+              ? 'Clase Universidad (7:00 PM – 9:00 PM)'
               : null;
 
         container.innerHTML = `
           <div class="special-card clash-card">
             <div class="special-head">
               <span class="special-title">⚡ Día de Choque · Miércoles</span>
-              <span class="badge badge-amber">18:00–21:00</span>
+              <span class="badge badge-amber">6:00 PM – 9:00 PM</span>
             </div>
             <p class="special-text">
               ¿Qué priorizo hoy? La clase omitida no penaliza tu porcentaje diario y activa el recordatorio de apuntes.
@@ -1747,11 +1768,11 @@
             <div class="clash-selector">
               <button type="button" class="choice-btn ${choice === 'universidad' ? 'selected' : ''}" data-wed-choice="universidad">
                 <strong>Universidad</strong>
-                <span>19:00 – 21:00</span>
+                <span>7:00 PM – 9:00 PM</span>
               </button>
               <button type="button" class="choice-btn ${choice === 'electricidad' ? 'selected' : ''}" data-wed-choice="electricidad">
                 <strong>Electricidad</strong>
-                <span>18:00 – 20:00</span>
+                <span>6:00 PM – 8:00 PM</span>
               </button>
             </div>
             ${
@@ -1809,11 +1830,11 @@
             <div class="special-head">
               <span class="special-title">🍱 Recordatorio de Viernes</span>
               <span class="badge ${packed ? 'badge-emerald' : 'badge-amber'}">
-                ${packed ? 'EMPACADO ✓' : 'CRUCE 13:00–22:00'}
+                ${packed ? 'EMPACADO ✓' : 'CRUCE 1:00 PM – 10:00 PM'}
               </span>
             </div>
             <p class="special-text">
-              Hoy tienes Universidad (13:00–18:00) cruzada con entrada al Trabajo (15:00). Lleva tu <strong>meal-prep y snacks</strong> desde la mañana.
+              Hoy tienes Universidad (1:00 PM – 6:00 PM) cruzada con entrada al Trabajo (3:00 PM). Lleva tu <strong>meal-prep y snacks</strong> desde la mañana.
             </p>
             <button type="button" class="btn btn-sm ${packed ? 'btn-outline-emerald' : 'btn-primary'}" data-toggle-fri-prep>
               ${packed ? '✓ Meal-prep y snacks listos' : 'Marcar meal-prep / snacks empacados'}
@@ -1840,7 +1861,7 @@
       if (!isWeekPreview && dayOfWeek === 4) {
         container.innerHTML = `
           <div class="special-card info-card">
-            <span class="special-text">🎯 <strong>Jueves libre de Universidad</strong> · Solo Curso de Electricidad (18:00–20:00)</span>
+            <span class="special-text">🎯 <strong>Jueves libre de Universidad</strong> · Solo Curso de Electricidad (6:00 PM – 8:00 PM)</span>
             <span class="badge badge-emerald">SIN U</span>
           </div>
         `;
@@ -1850,7 +1871,7 @@
       if (!isWeekPreview && dayOfWeek === 6) {
         container.innerHTML = `
           <div class="special-card info-card">
-            <span class="special-text">⚡ <strong>Sábado sin clases</strong> · Mañana libre para orden/negocio + Turno 14:00–21:00</span>
+            <span class="special-text">⚡ <strong>Sábado sin clases</strong> · Mañana libre para orden/negocio + Turno 2:00 PM – 9:00 PM</span>
             <span class="badge badge-emerald">SÁBADO</span>
           </div>
         `;
@@ -1879,7 +1900,7 @@
         <div class="segmented-toggle" role="group" aria-label="Modo de Domingo">
           <button type="button" class="segmented-btn ${isWork ? 'active-amber' : ''}" data-sun-mode="work">
             <span>Domingo de Trabajo</span>
-            <small>14:00 – 21:00</small>
+            <small>2:00 PM – 9:00 PM</small>
           </button>
           <button type="button" class="segmented-btn ${!isWork ? 'active' : ''}" data-sun-mode="free">
             <span>Domingo Libre</span>
@@ -1926,7 +1947,7 @@
           this.updateLiveClockAndHero();
           this.showToast(
             this.state.sundayMode === 'work'
-              ? 'Domingo configurado: Turno Laboral (14:00–21:00).'
+              ? 'Domingo configurado: Turno Laboral (2:00 PM – 9:00 PM).'
               : 'Domingo configurado: Libre (Reset Semanal & Trenzas).'
           );
         });
@@ -2029,7 +2050,7 @@
             <div class="week-block-row ${block.hasOverlap ? 'is-overlap' : ''}">
               <div class="block-body">
                 <div class="block-top-row">
-                  <span class="block-time">${escapeHtml(block.start)} – ${escapeHtml(block.end)}</span>
+                  <span class="block-time">${escapeHtml(formatRange12(block.start, block.end))}</span>
                   <div class="block-badges">
                     ${block.hasOverlap ? '<span class="tag-overlap">SOLAPAMIENTO</span>' : ''}
                     <span class="cat-pill ${cat.className}">${cat.label}</span>
@@ -2066,7 +2087,7 @@
           if (!blk) return;
           this.openConfirm(
             'Eliminar bloque',
-            `¿Eliminar "${blk.title}" (${blk.start}–${blk.end}) de ${DAY_NAMES[this.selectedWeekDay]}?`,
+            `¿Eliminar "${blk.title}" (${formatRange12(blk.start, blk.end)}) de ${DAY_NAMES[this.selectedWeekDay]}?`,
             () => this.deleteBlock(this.selectedWeekDay, blk.id)
           );
         });
@@ -2137,7 +2158,7 @@
                       <span class="badge ${meta.badgeClass}">${meta.label}</span>
                     </div>
                     <span class="muted-text" style="font-size:0.75rem;">
-                      ${ev.time ? `🕒 ${escapeHtml(ev.time)}` : 'Todo el día'}${ev.notes ? ` · ${escapeHtml(ev.notes)}` : ''}
+                      ${ev.time ? `🕒 ${escapeHtml(formatTime12(ev.time))}` : 'Todo el día'}${ev.notes ? ` · ${escapeHtml(ev.notes)}` : ''}
                     </span>
                   </div>
                 </div>
@@ -2281,7 +2302,7 @@
           </button>
           <div class="block-body">
             <div class="block-top-row">
-              <span class="block-time">${showDateBadge ? `${shortDate} · ` : ''}${ev.time ? escapeHtml(ev.time) : 'Todo el día'}</span>
+              <span class="block-time">${showDateBadge ? `${shortDate} · ` : ''}${ev.time ? escapeHtml(formatTime12(ev.time)) : 'Todo el día'}</span>
               <div class="block-badges">
                 ${rel ? `<span class="badge ${rel.cls}">${rel.text}</span>` : ''}
                 <span class="badge ${meta.badgeClass}">${meta.label}</span>

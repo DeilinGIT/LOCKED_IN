@@ -172,10 +172,11 @@ body {
 .live-clock {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 1.05rem;
+  font-size: 0.96rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .status-pill {
